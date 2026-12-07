@@ -10,7 +10,7 @@ using Microsoft.Win32;
 
 namespace XingyaoPerf
 {
-    // A small per-pixel-alpha window on the taskbar, just left of the tray.
+    // A small per-pixel-alpha window on the taskbar, beside the taskbar buttons.
     // Windows 11 has no taskbar widget API. A topmost window gets covered when Start opens, because the shell
     // raises the taskbar above the topmost band, so this becomes a child of the taskbar window.
     // If that fails it stays a floating topmost window.
@@ -46,9 +46,6 @@ namespace XingyaoPerf
 
         const float CompactUseW = 72, CompactRightW = 72;
 
-        // Room for the Windows weather button, which sits beside the tray when taskbar icons are left-aligned.
-        // Used only when the probe cannot read the button's real position.
-        const float WeatherW = 200;
         public bool AvoidWeather;
 
         public const int LayoutAuto = 0, LayoutFull = 1, LayoutCompact = 2;
@@ -159,16 +156,26 @@ namespace XingyaoPerf
             return (int)Math.Ceiling(k * units) + 2;
         }
 
-        // Auto picks the full layout when it fits between the taskbar buttons and the right edge.
-        // The margin before switching back to full stops it flipping when the space is borderline.
-        bool PickCompact(int h, int edge, TaskbarProbe.Result p)
+        // Each side is a free interval. Prefer its right edge, stepping left of a visible
+        // Widgets button only if the proposed overlay would actually intersect it.
+        bool TryFit(int left, int right, int w, int slack, TaskbarProbe.Result p, out int x)
         {
-            if (Layout == LayoutFull) return false;
-            if (Layout == LayoutCompact) return true;
-            if (p == null || p.TasksRight < 0) return compact;
-            int room = edge - 8 - (p.TasksRight + 12);
-            int full = WidthFor(h, false);
-            return compact ? room < full + 24 : room < full;
+            x = right - w;
+            if (AvoidWeather && p.WidgetsRight > p.WidgetsLeft &&
+                x < p.WidgetsRight + 8 && right > p.WidgetsLeft - 8)
+                x = p.WidgetsLeft - 8 - w;
+            return x - left >= slack;
+        }
+
+        bool TrySide(int left, int right, int h, TaskbarProbe.Result p, out bool small, out int x)
+        {
+            small = false;
+            if (Layout != LayoutCompact &&
+                TryFit(left, right, WidthFor(h, false), Layout == LayoutAuto && compact ? 24 : 0, p, out x))
+                return true;
+            small = true;
+            x = 0;
+            return Layout != LayoutFull && TryFit(left, right, WidthFor(h, true), 0, p, out x);
         }
 
         static bool LightTaskbar()
@@ -191,7 +198,13 @@ namespace XingyaoPerf
                 return;
             }
             IntPtr notify = Native.FindWindowEx(bar, IntPtr.Zero, "TrayNotifyWnd", null);
-            int right = notify != IntPtr.Zero && Native.GetWindowRect(notify, out tray) ? tray.Left : r.Right;
+            var p = Probe == null ? null : Probe.Latest;
+            if (notify == IntPtr.Zero || !Native.GetWindowRect(notify, out tray) ||
+                p == null || p.Taskbar != bar || (DateTime.UtcNow - p.At).TotalSeconds > 5)
+            {
+                if (Visible) Hide();
+                return;
+            }
             int h = r.Bottom - r.Top;
             bool light = LightTaskbar();
             if (h != lastH || light != lastLight)
@@ -201,22 +214,21 @@ namespace XingyaoPerf
                 lastH = h; lastLight = light; drawn = null;
             }
 
-            // Stay left of the weather button when it sits between the taskbar buttons and the tray.
-            var p = Probe == null ? null : Probe.Latest;
-            if (p != null && (DateTime.UtcNow - p.At).TotalSeconds > 15) p = null;
-            int edge = right;
-            if (AvoidWeather)
+            int x;
+            bool c;
+            int left = r.Left + 8, right = Math.Min(r.Right, tray.Left) - 8;
+            if (!TrySide(Math.Max(left, p.TasksRight + 12), right, h, p, out c, out x) &&
+                !TrySide(left, Math.Min(right, p.TasksLeft - 12), h, p, out c, out x))
             {
-                if (p == null) edge -= (int)Math.Ceiling(h / 60f * WeatherW);
-                else if (p.WidgetsLeft > p.TasksRight && p.WidgetsRight <= right + 2) edge = p.WidgetsLeft;
+                if (Visible) Hide();
+                return;
             }
-            bool c = PickCompact(h, edge, p);
             int w = WidthFor(h, c);
             if (c != compact || w != width) { compact = c; width = w; drawn = null; lastX = int.MinValue; }
             if (Handle == IntPtr.Zero || (!embedFailed && embeddedIn != bar)) Create(bar);
-            if (!shown) { Native.ShowWindow(Handle, Native.SW_SHOWNA); shown = true; drawn = null; }
+            if (!shown) { drawn = null; lastX = int.MinValue; }
 
-            int x = edge - width - 8, y = r.Top;
+            int y = r.Top;
             if (embeddedIn != IntPtr.Zero)
             {
                 x -= r.Left; y -= r.Top; // Child positions are relative to the taskbar.
@@ -224,6 +236,7 @@ namespace XingyaoPerf
                     Native.SetWindowPos(Handle, IntPtr.Zero, x, y, width, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             }
             if (x != lastX || y != lastY) { lastX = x; lastY = y; drawn = null; }
+            if (!shown) { Native.ShowWindow(Handle, Native.SW_SHOWNA); shown = true; drawn = null; }
             Redraw();
             if (embeddedIn == IntPtr.Zero)
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);

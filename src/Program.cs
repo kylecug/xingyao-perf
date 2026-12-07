@@ -79,7 +79,7 @@ namespace XingyaoPerf
         static readonly int[] ChargeLimits = { 60, 80, 0 };
         readonly ToolStripMenuItem[] chargeItems = new ToolStripMenuItem[3];
         IntPtr trayTaskbar; // the taskbar window the tray icon was last added to
-        TaskbarProbe probe; // Runs only for the auto layout. Manual layouts never load UI Automation.
+        TaskbarProbe probe; // Position needs fresh button bounds in every visible layout.
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
         readonly SynchronizationContext ui;
         IntPtr iconHandle;
@@ -295,6 +295,7 @@ namespace XingyaoPerf
         {
             settings.Overlay = !settings.Overlay;
             overlayItem.Checked = settings.Overlay;
+            UpdateProbe();
             settings.Save();
         }
 
@@ -385,13 +386,12 @@ namespace XingyaoPerf
             settings.Layout = layout;
             overlay.Layout = layout;
             for (int i = 0; i < 3; i++) layoutItems[i].Checked = i == layout;
-            UpdateProbe();
             settings.Save();
         }
 
         void UpdateProbe()
         {
-            bool want = settings.Layout == Overlay.LayoutAuto;
+            bool want = settings.Overlay;
             if (want && probe == null) probe = new TaskbarProbe();
             else if (!want && probe != null) { probe.Dispose(); probe = null; }
             overlay.Probe = probe;
